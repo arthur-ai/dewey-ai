@@ -122,7 +122,8 @@ class SetupManager:
         embeddings = EmbeddingService(
             endpoint=config['AZURE_OPENAI_ENDPOINT'],
             deployment=config['EMBEDDING_DEPLOYMENT_NAME'],
-            model_name=config['EMBEDDING_MODEL_NAME']
+            model_name=config['EMBEDDING_MODEL_NAME'],
+            api_key=config['AZURE_OPENAI_API_KEY']
         )
         
         # Create search manager

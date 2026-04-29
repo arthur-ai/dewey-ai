@@ -142,6 +142,7 @@ class SearchManager:
                             resource_url=self.embeddings.endpoint,
                             deployment_name=self.embeddings.deployment,
                             model_name=self.embeddings.model_name,
+                            api_key=self.embeddings.api_key,
                         ),
                     )
                 ]
@@ -224,6 +225,7 @@ class SearchManager:
             deployment_name=self.embeddings.deployment,
             model_name=self.embeddings.model_name,
             dimensions=self.embeddings.DIMENSIONS,
+            api_key=self.embeddings.api_key,
             inputs=[
                 InputFieldMappingEntry(name="text", source="/document/pages/*"),
             ],

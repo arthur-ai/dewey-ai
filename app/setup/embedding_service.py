@@ -1,10 +1,11 @@
 class EmbeddingService:
     DIMENSIONS = 1536
-    
-    def __init__(self, endpoint, deployment, model_name):
+
+    def __init__(self, endpoint, deployment, model_name, api_key=None):
         self.endpoint = endpoint
         self.deployment = deployment
         self.model_name = model_name
+        self.api_key = api_key
 
 
     
