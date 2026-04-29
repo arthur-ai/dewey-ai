@@ -15,6 +15,10 @@ import json
 import re
 from tips import TipFormatter
 from contextlib import contextmanager
+from opentelemetry import trace
+from openinference.semconv.trace import SpanAttributes, OpenInferenceSpanKindValues
+
+tracer = trace.get_tracer(__name__)
 
 class Dewey:
     def __init__(self, openai_config: AzureOpenAIConfig, search_config: AzureSearchConfig):
@@ -124,29 +128,56 @@ class Dewey:
         # Build filter
         filter = self.build_filter(metadata)
         print(filter)
-        
-        # Perform search
-        results = self.search_client.search(
-            search_text=metadata["question"],
-            filter=filter,
-            top=10,
-            vector_queries=vectors,
-            query_type=QueryType.SEMANTIC,
-            semantic_configuration_name="default",
-            semantic_query=metadata["question"],
-            select=["url", "headline", "publish_date", "content", "authors"]
-        )
 
-        sources = []
+        # ── RETRIEVER span — records the Azure AI Search call and each document ──
+        with tracer.start_as_current_span("retrieve_articles") as ret_span:
+            ret_span.set_attribute(SpanAttributes.OPENINFERENCE_SPAN_KIND,
+                                   OpenInferenceSpanKindValues.RETRIEVER.value)
+            ret_span.set_attribute(SpanAttributes.INPUT_VALUE, metadata["question"])
 
-        for page in results:
-            sources.append(json.dumps({
-                "url": page["url"],
-                "publish_date": f"{parse(page['publish_date']).date().isoformat()}",
-                "authors": page["authors"],
-                "headline": page["headline"],
-                "content":  page["content"].replace("\n", " ").replace("\r", " ")
-            }))
+            # Perform search
+            results = self.search_client.search(
+                search_text=metadata["question"],
+                filter=filter,
+                top=10,
+                vector_queries=vectors,
+                query_type=QueryType.SEMANTIC,
+                semantic_configuration_name="default",
+                semantic_query=metadata["question"],
+                select=["url", "headline", "publish_date", "content", "authors"]
+            )
+
+            sources = []
+            retrieved = []
+
+            for i, page in enumerate(results):
+                doc_text = page["content"].replace("\n", " ").replace("\r", " ")
+
+                # Per-document content attribute (required by Arthur Engine)
+                ret_span.set_attribute(f"retrieval.documents.{i}.document.content", doc_text)
+
+                entry: dict = {"document_content": doc_text}
+
+                # Include relevance score when the Azure Search SDK exposes it
+                score = page.get("@search.score")
+                if score is not None:
+                    ret_span.set_attribute(
+                        f"retrieval.documents.{i}.document.score", float(score)
+                    )
+                    entry["score"] = float(score)
+
+                retrieved.append(entry)
+                sources.append(json.dumps({
+                    "url": page["url"],
+                    "publish_date": f"{parse(page['publish_date']).date().isoformat()}",
+                    "authors": page["authors"],
+                    "headline": page["headline"],
+                    "content": doc_text,
+                }))
+
+            # REQUIRED: set output.value so Arthur Engine displays retrieved context
+            ret_span.set_attribute(SpanAttributes.OUTPUT_VALUE, json.dumps(retrieved))
+        # ─────────────────────────────────────────────────────────────────────────
 
         return sources
 
@@ -174,11 +205,22 @@ class Dewey:
             if result := step.complete(metadata_tip):
                 yield result
         
-        # Step 2: Search articles  
+        # Step 2: Search articles
         with self.step("Searching articles", show_steps) as step:
             if result := step.start("🔍 Digging through the archives"):
                 yield result
-            sources = self.retrieve_articles(metadata)
+            # ── TOOL span — represents execution of the LLM-chosen search_archive tool ──
+            with tracer.start_as_current_span("search_archive") as tool_span:
+                tool_span.set_attribute(SpanAttributes.OPENINFERENCE_SPAN_KIND,
+                                        OpenInferenceSpanKindValues.TOOL.value)
+                tool_span.set_attribute(SpanAttributes.TOOL_NAME, "search_archive")
+                tool_span.set_attribute(SpanAttributes.INPUT_VALUE, json.dumps(metadata))
+                sources = self.retrieve_articles(metadata)
+                tool_span.set_attribute(
+                    SpanAttributes.OUTPUT_VALUE,
+                    json.dumps({"sources_retrieved": len(sources)}),
+                )
+            # ─────────────────────────────────────────────────────────────────────────
             sources_tip = self.tip_formatter.tip_search(sources)
             if result := step.complete(sources_tip):
                 yield result
